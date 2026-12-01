@@ -697,6 +697,96 @@ func holdsInline(v string) bool {
 	return holds(doc)
 }
 
+// --- command arguments ---
+
+// A container's command and arguments are a list of words, and a
+// credential is often one of them: a server started with
+// --db-password=hunter2 (Keycloak's own form), a JVM given
+// -Djavax.net.ssl.keyStorePassword=hunter2, a flag and its value as two
+// words, a shell script as one. Each word is a slot (args), found by where
+// it is: a flag's name stays in the snapshot, so the same word is found
+// in a snapshot whose value is gone.
+//
+// Not read: a flag of one letter (-p hunter2, -phunter2), which is a port
+// as often as a password, and a flag whose name says nothing.
+
+// flagValueRE is a word that sets a name to a value: --name=value,
+// -name=value, -Dname=value (a JVM's property), name=value (a variable
+// given to env or to a script).
+var flagValueRE = regexp.MustCompile(`(?s)^(-D|--?)?([A-Za-z_][A-Za-z0-9_.-]*=)(.*)$`)
+
+// flagAloneRE is a flag of a word or more whose value is the next word.
+var flagAloneRE = regexp.MustCompile(`^--?([A-Za-z][A-Za-z0-9_.-]+)$`)
+
+// shellVarRE is a value that is only a shell's variable ($DB_PASSWORD):
+// the credential is somewhere else, as with $(VAR).
+var shellVarRE = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
+
+// argsKey reports a key whose value is a command's words: a container's
+// args and command, and a chart's extraArgs, extraStartupArgs and the like.
+func argsKey(name string) bool {
+	return name == "command" || lastWord(name) == "args"
+}
+
+// flagValue splits a word that sets a name: what stays (the flag and its
+// "="), the name, and the value.
+func flagValue(word string) (keep, name, value string, ok bool) {
+	m := flagValueRE.FindStringSubmatch(word)
+	if m == nil {
+		return "", "", "", false
+	}
+	return m[1] + m[2], strings.TrimSuffix(m[2], "="), m[3], true
+}
+
+// credentialFlag reports a flag alone whose name says the next word is a
+// credential. --password-stdin reads it from elsewhere.
+func credentialFlag(word string) (string, bool) {
+	m := flagAloneRE.FindStringSubmatch(word)
+	if m == nil || lastWord(m[1]) == "stdin" {
+		return "", false
+	}
+	return m[1], saysCredential(m[1])
+}
+
+// argumentHolds reports a word of a command, or a value given to a flag,
+// that is a credential: by the flag's name, when it has one, and by its
+// shape; a script in one word is read word by word.
+func argumentHolds(name, value string) bool {
+	v := strings.Trim(value, `"'`)
+	if certainlyNot(v, false) || shellVarRE.MatchString(v) {
+		return false
+	}
+	if name != "" && saysCredential(name) && lastWord(name) != "stdin" && !filesPathRE.MatchString(v) {
+		return true
+	}
+	if shaped(value) {
+		return true
+	}
+	// Words that are no flag's value (a chart's extraStartupArgs, a
+	// script), or a value with words in it, are read word by word.
+	return (name == "" || strings.ContainsAny(value, " \t\n")) && wordsHold(strings.Fields(value))
+}
+
+// wordsHold reads a script's words as a command's: a name set to a
+// value, or a flag whose name says a credential and its value.
+func wordsHold(words []string) bool {
+	for i, w := range words {
+		w = strings.Trim(w, `"'`)
+		if _, name, v, ok := flagValue(w); ok {
+			if argumentHolds(name, v) {
+				return true
+			}
+			continue
+		}
+		if name, ok := credentialFlag(w); ok && name != "" && i+1 < len(words) {
+			if next := words[i+1]; !strings.HasPrefix(next, "-") && argumentHolds(name, next) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // --- numbers ---
 
 // numberMark ends the path of a value that was a number: filled, it is

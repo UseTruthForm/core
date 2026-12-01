@@ -174,6 +174,19 @@ What a snapshot does not hold, by design:
   `endpoint`, `repo`, `address`, `uri`, `dsn`), any name in it is
   withheld unless it is over SSH.
 
+  A command's words: a container's `command` and `args` (init
+  containers, probes, Argo's and Tekton's steps too), and in a chart's
+  values `args`, `extraArgs`, `extraStartupArgs` and their like. A word
+  that sets a name (`--db-password=hunter2`, `-Djavax.net.ssl.keyStorePassword=hunter2`,
+  `DB_PASSWORD=hunter2`) is read by that name, and only its value is
+  withheld: the snapshot keeps `--db-password=`. The word after a flag
+  whose name says a credential (`--db-password hunter2`) is withheld
+  too, and any word by its shape. A script in one word (`sh -c "..."`)
+  is withheld whole when one of its words is. A value that only points
+  at another is kept: `--db-password=$(KC_DB_PASSWORD)`, and in a
+  script `$KC_DB_PASSWORD` and `${KC_DB_PASSWORD}`, as is
+  `--password-stdin`.
+
   Text is withheld whole when a credential is in it: an application's
   `values`, `templatePatch` and `elementsYaml`, a `patch`, and any value
   of several lines in a chart's values. It is read as the YAML or JSON
@@ -207,7 +220,10 @@ What a snapshot does not hold, by design:
     `redis.conf`): a ConfigMap's value is read for its shape, not as a
     file. In a chart's values, a file with no `name=value` or
     `name: value` in it (`requirepass ...`);
-  - a command's argument (`--password=...`), and an annotation;
+  - an annotation;
+  - in a command's words, a flag of one letter (`-p hunter2`,
+    `-phunter2`: `-p` is a port as often as a password), and a flag whose
+    name says nothing (`--pin=1234`);
   - a field of a custom resource that is none of the above
     (`spec.adminPassword` of a database operator's object), unless its
     shape says so and it is called `url`, `address`, `uri`, `dsn` or the

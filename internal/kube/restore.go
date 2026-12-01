@@ -271,16 +271,32 @@ func fillFrom(live, body map[string]any, paths []string) error {
 	if err != nil {
 		return fmt.Errorf("the source: %w", err)
 	}
-	own := map[string]string{}
+	own := map[string]slot{}
 	for _, sl := range slots(live) {
-		own[sl.path] = sl.value
+		own[sl.path] = sl
 	}
 	values := map[string]string{}
 	for _, p := range paths {
 		at, _ := pathOf(p)
-		if v, ok := own[targets[at].path]; ok {
-			values[p] = v
+		t := targets[at]
+		sl, ok := own[t.path]
+		if !ok {
+			continue
 		}
+		v := sl.value
+		if sl.keep != t.keep {
+			// A word read two ways: the snapshot's whole (a build before
+			// the rule for a command's words withheld it so) and the
+			// source's a flag and its value, or the reverse. What the
+			// snapshot's slot holds is taken from the whole word; a flag
+			// that is not the snapshot's is no value for it.
+			word := sl.keep + sl.value
+			if !strings.HasPrefix(word, t.keep) {
+				continue
+			}
+			v = strings.TrimPrefix(word, t.keep)
+		}
+		values[p] = v
 	}
 	if err := setSlots(body, paths, values); err != nil {
 		return fmt.Errorf("the source: %w", err)

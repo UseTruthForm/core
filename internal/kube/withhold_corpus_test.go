@@ -18,8 +18,8 @@ import (
 // lower the number. What survives is listed in docs/guide.md, under what
 // is not caught.
 const (
-	corpusPlanted   = 1396
-	corpusSurvivors = 190
+	corpusPlanted   = 1465
+	corpusSurvivors = 207
 )
 
 // plant is one credential put in one place.
@@ -274,9 +274,6 @@ func corpus() []plant {
 	one("a ConfigMap that is a file", func(m string) map[string]any {
 		return map[string]any{"apiVersion": "v1", "kind": "ConfigMap", "metadata": md(), "data": map[string]any{"application.properties": "server.port=80\nspring.datasource.password=plain-" + m + "\n"}}
 	})
-	one("a container's argument", func(m string) map[string]any {
-		return map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": md(), "spec": map[string]any{"containers": []any{map[string]any{"name": "c", "args": []any{"--password=plain-" + m}}}}}
-	})
 	one("a notification provider's address", func(m string) map[string]any {
 		return map[string]any{"apiVersion": "notification.toolkit.fluxcd.io/v1beta3", "kind": "Provider", "metadata": md(), "spec": map[string]any{"type": "slack", "address": "https://hooks.slack.com/services/T0/B0/" + m}}
 	})
@@ -294,6 +291,52 @@ func corpus() []plant {
 		o["metadata"].(map[string]any)["annotations"] = map[string]any{"example.com/api-token": "plain-" + m}
 		return o
 	})
+
+	// 7. A command's words: each way a credential is given to a program,
+	// in each place a command is written. A flag of one letter and a flag
+	// whose name says nothing are not read.
+	for what, form := range map[string]func(v string) []any{
+		"--password=x":             func(v string) []any { return []any{"start", "--password=" + v} },
+		"--db-password x":          func(v string) []any { return []any{"start", "--db-password", v} },
+		"-Dapp.db.password=x":      func(v string) []any { return []any{"-Dapp.db.password=" + v, "-jar", "app.jar"} },
+		"DB_PASSWORD=x":            func(v string) []any { return []any{"env", "DB_PASSWORD=" + v, "app"} },
+		"--db-url with a password": func(v string) []any { return []any{"--db-url=postgres://app:" + v + "@db/app"} },
+		"a script, --password=x":   func(v string) []any { return []any{"sh", "-c", "exec app --password=" + v} },
+		"a script, --password x":   func(v string) []any { return []any{"sh", "-c", "exec app --password " + v} },
+		"-p x":                     func(v string) []any { return []any{"mysql", "-u", "root", "-p", v} },
+		"-px":                      func(v string) []any { return []any{"mysql", "-u", "root", "-p" + v} },
+		"--pin=x":                  func(v string) []any { return []any{"start", "--pin=" + v} },
+	} {
+		for where, place := range map[string]func(w []any) map[string]any{
+			"a container's args": func(w []any) map[string]any {
+				return map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": md(), "spec": map[string]any{"containers": []any{map[string]any{"name": "c", "args": w}}}}
+			},
+			"a container's command": func(w []any) map[string]any {
+				return map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": md(), "spec": map[string]any{"template": map[string]any{"spec": map[string]any{
+					"containers": []any{map[string]any{"name": "c", "command": w}}}}}}
+			},
+			"an init container's args": func(w []any) map[string]any {
+				return map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": md(), "spec": map[string]any{"initContainers": []any{map[string]any{"name": "i", "args": w}}}}
+			},
+			"a workflow step's args": func(w []any) map[string]any {
+				return map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "Workflow", "metadata": md(), "spec": map[string]any{"templates": []any{
+					map[string]any{"name": "t", "container": map[string]any{"args": w}}}}}
+			},
+			"a tekton step's args": func(w []any) map[string]any {
+				return map[string]any{"apiVersion": "tekton.dev/v1", "kind": "Task", "metadata": md(), "spec": map[string]any{"steps": []any{map[string]any{"name": "s", "args": w}}}}
+			},
+			"a release's extraArgs": func(w []any) map[string]any { return release(map[string]any{"extraArgs": w}) },
+			"a release's extraStartupArgs as one string": func(w []any) map[string]any {
+				s := make([]string, len(w))
+				for i, e := range w {
+					s[i] = e.(string)
+				}
+				return release(map[string]any{"extraStartupArgs": strings.Join(s, " ")})
+			},
+		} {
+			one(what+" in "+where, func(m string) map[string]any { return place(form("plain-" + m)) })
+		}
+	}
 	return out
 }
 

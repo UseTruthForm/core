@@ -181,6 +181,7 @@ func main() {
 	if jsonOut && !emitted {
 		emitError(code)
 	}
+	finishOutput()
 	os.Exit(code)
 }
 
@@ -283,7 +284,7 @@ func restore(ctx context.Context, args []string) int {
 	allowExec := fs.Bool("allow-exec", false, allowExecHelp)
 	platform := fs.String("platform", "kubernetes", "kubernetes, aws, azure, gcp, github or cloudflare")
 	update := fs.Bool("update", false, "aws, azure, gcp, github, cloudflare: also bring existing resources that differ in line with the snapshot (never replaces one); without it, restore only creates what is missing. Kubernetes restore always applies (server-side apply)")
-	values := fs.String("values", "", "aws, azure, github, cloudflare: YAML file of values the platform never returns (Lambda code, secrets, VM passwords), keyed 'Kind/name' (AWS) or 'Kind/resourceGroup/name' (Azure); read, sent to the platform, never written. Refused elsewhere")
+	values := fs.String("values", "", "aws, azure, github, cloudflare: YAML file of values the platform never returns (Lambda code, secrets, VM passwords), keyed 'Kind/name' (AWS) or 'Kind/resourceGroup/name' (Azure); a value may be a reference, {from: azurekv://<vault>/<secret>} or any a secret sources file takes, read into memory when the restore runs; read, sent to the platform, never written, and taken out of all the restore prints. Refused elsewhere")
 	rename := fs.String("rename", "", renameHelp)
 	keepStores := fs.Bool("keep-source-stores", false, "kubernetes, with --rename: restore though a use of a secret store that no start fits, or that --rename does not reach, stays as the source's")
 	leaveOut := fs.String("leave-out", "", leaveOutHelp)
@@ -357,11 +358,11 @@ func restore(ctx context.Context, args []string) int {
 	if err := valuesAccepted(*platform, *values); err != nil {
 		return fail(err)
 	}
-	if *platform != "kubernetes" && (*secretSources != "" || *allowExec) {
-		return fail(fmt.Errorf("--secrets-from and --allow-exec are for a kubernetes restore; nothing was restored"))
+	if *platform != "kubernetes" && *secretSources != "" {
+		return fail(fmt.Errorf("--secrets-from is for a kubernetes restore; nothing was restored"))
 	}
-	if *allowExec && *secretSources == "" {
-		return fail(fmt.Errorf("--allow-exec is for --secrets-from; nothing was restored"))
+	if *allowExec && *secretSources == "" && *values == "" {
+		return fail(fmt.Errorf("--allow-exec is for --secrets-from or --values; nothing was restored"))
 	}
 	// A staged --types that restored everything would create, and bill for,
 	// what was held back.
@@ -370,17 +371,26 @@ func restore(ctx context.Context, args []string) int {
 	}
 	warnGaps(snap)
 	warnOtherSubscriptions(snap, *platform, az.subscription)
+	// What a reference in the values gives is read now, before anything is
+	// applied, and taken out of all this command prints.
+	vals, err := readValuesFile(ctx, *values, *allowExec, nil)
+	if err != nil {
+		return fail(err)
+	}
+	if vals != nil {
+		scrub(vals.read)
+	}
 	switch *platform {
 	case "aws":
-		return restoreAWS(ctx, &aws, snap, *values, *update, *dryRun)
+		return restoreAWS(ctx, &aws, snap, vals, *update, *dryRun)
 	case "azure":
 		az.from(&aws, "")
-		return restoreAzure(ctx, &az, snap, *values, *update, names)
+		return restoreAzure(ctx, &az, snap, vals, *update, names)
 	case "gcp":
 		g.from(&aws, "")
 		return restoreGCP(ctx, &g, snap, *update, *dryRun)
 	case "github", "cloudflare":
-		return restoreSaaS(ctx, *platform, &sf, snap, *values, *update, *dryRun)
+		return restoreSaaS(ctx, *platform, &sf, snap, vals, *update, *dryRun)
 	}
 	c, err := kube.Connect(*kubeconfig, *kctx, captureOnly)
 	if err != nil {
@@ -461,7 +471,8 @@ func diff(ctx context.Context, args []string) int {
 	rename := fs.String("rename", "", renameHelp)
 	leaveOut := fs.String("leave-out", "", leaveOutHelp)
 	scope := fs.String("scope", "", scopeHelp)
-	values := fs.String("values", "", "azure: the --values file the restore was given; what it sets is compared as it was sent, secrets aside, and a key that matches nothing is refused")
+	values := fs.String("values", "", "azure: the --values file the restore was given; what it sets is compared as it was sent, secrets aside, and a key that matches nothing is refused. Its references are read as the restore reads them")
+	allowExecDiff := fs.Bool("allow-exec", false, "let exec: references in --values run their commands")
 	keepStoresDiff := fs.Bool("keep-source-stores", false, "taken as restore takes it, and changes nothing: a diff lists what --rename leaves as the source's, and never refuses")
 	newRoleIDs := fs.Bool("new-role-assignment-ids", false, newRoleIDsHelp)
 	var aws awsFlags
@@ -518,7 +529,17 @@ func diff(ctx context.Context, args []string) int {
 	if err != nil {
 		return fail(err)
 	}
-	vals, err := readValues(*values, want, names)
+	if *allowExecDiff && *values == "" {
+		return fail(fmt.Errorf("diff: --allow-exec is for --values"))
+	}
+	in, err := readValuesFile(ctx, *values, *allowExecDiff, nil)
+	if err != nil {
+		return fail(err)
+	}
+	if in != nil {
+		scrub(in.read)
+	}
+	vals, err := readValues(in, want, names)
 	if err != nil {
 		return fail(err)
 	}

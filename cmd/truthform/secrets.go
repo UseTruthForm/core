@@ -254,7 +254,7 @@ func secretsUnread(s snapshot.Snapshot, notRead []string) (problems, notes []str
 	return problems, notes
 }
 
-const allowExecHelp = "let exec: references in the sources file run their commands"
+const allowExecHelp = "let exec: references in the secret sources file or in --values run their commands"
 
 func failIf(err error) int {
 	if err != nil {

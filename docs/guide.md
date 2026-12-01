@@ -124,7 +124,8 @@ What a snapshot does not hold, by design:
 - **secret values**: passwords, keys, a webhook's secret, and a webhook
   URL that is itself a credential (Slack, Discord, Teams, a `?token=` or
   `user:pass@` URL; such a hook is named by its host and a hash). They are
-  named in the snapshot and given at restore with `--values`. A
+  named in the snapshot and given at restore with `--values`, as values
+  or as references to a vault (see Secrets, under restore). A
   credential set as plain configuration in Kubernetes is withheld the
   same way, by its name or by its shape.
 
@@ -421,6 +422,29 @@ truthform restore --platform aws --region us-east-2 --from snap/aws --values sec
   set any other property; a list it sets is replaced whole. Give `diff` the
   same file (Azure), so what it set is compared as it was sent, not shown as
   drift. A key that matches nothing in the snapshot is refused by both.
+
+  A value can be a reference to where it is kept, so that no secret is
+  copied into the file. A reference takes the same forms as a secret
+  sources file: Azure Key Vault (read with the az CLI as it is signed
+  in), 1Password, an environment variable, a file, or a command's output
+  with `--allow-exec`. Write it as a map whose only key is `from`:
+
+  ```yaml
+  Microsoft.Sql/servers/data/sql-main:
+    properties:
+      administratorLoginPassword: {from: azurekv://kv-prod/sql-admin}
+  AWS::RDS::DBInstance/app:
+    MasterUserPassword: {from: op://dr/rds-master/password}
+  ```
+
+  Each is read when the command runs, into memory, before anything is
+  applied. One that cannot be read stops the restore, and nothing is
+  applied. What was read is taken out of all the restore prints: standard
+  output, standard error and `--json`, a platform's error quoting a value
+  it refused included. A value shorter than four characters is the one
+  exception. A map with `from` and another key, or whose `from` is not
+  text, is a value like any other. A `diff` given the file reads its
+  references the same way.
 - **Names held by deleted resources (Azure):** a deleted key vault, Cognitive
   Services account, SQL server, API Management service or App Configuration
   store keeps its name for a time, and Azure refuses a new one by that name. A

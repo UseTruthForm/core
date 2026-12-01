@@ -306,8 +306,11 @@ func TestRestoreRefusesSecretSourceFlagsNothingReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	for why, args := range map[string][]string{
-		"--allow-exec is for --secrets-from": {"--kubeconfig", filepath.Join(t.TempDir(), "none"), "--context", "none", "--from", dir, "--allow-exec"},
-		"are for a kubernetes restore":       {"--platform", "azure", "--subscription", "x", "--from", azure, "--secrets-from", file},
+		"--allow-exec is for --secrets-from or --values": {"--kubeconfig", filepath.Join(t.TempDir(), "none"), "--context", "none", "--from", dir, "--allow-exec"},
+		"--secrets-from is for a kubernetes restore":     {"--platform", "azure", "--subscription", "x", "--from", azure, "--secrets-from", file},
+		// exec: references in --values run only with it; without --values
+		// there is nothing for it to let run.
+		"is for --secrets-from or --values": {"--platform", "azure", "--subscription", "x", "--from", azure, "--allow-exec"},
 	} {
 		lastErr = nil
 		if code := restore(ctx, args); code != 1 || lastErr == nil || !strings.Contains(lastErr.Error(), why) {

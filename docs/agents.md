@@ -189,8 +189,9 @@ why. Don't settle any of them yourself.
 - **Names.** Global names (storage accounts, registries, DNS labels) must
   be new, through `--rename`. Check each new name is free before the
   restore, not during it.
-- **Secrets.** `--values` supplies what capture withheld. You never see or
-  print those values.
+- **Secrets.** `--values` supplies what capture withheld, best as
+  references to a vault (`{from: azurekv://…}`), so the file holds none.
+  You never see or print those values.
 
 ### What a restore cannot change
 

@@ -104,7 +104,10 @@ Cloudflare.
 - **No secret value is written to a snapshot.** Values the platforms mask
   or never return (passwords, keys, a webhook's secret) are named in the
   snapshot and supplied at restore with `--values`, which is read and sent
-  to the platform, never written.
+  to the platform, never written. A value in it may be a reference to a
+  vault (`{from: azurekv://<vault>/<secret>}`), read into memory when the
+  restore runs; the identity running it then needs to read that secret
+  (Key Vault Secrets User, or an access policy that allows get).
 - **A refused read is a failure, not an empty result.** A missing
   permission shows in `coverage.yaml` and REPORT.md and makes the capture
   exit 3 (incomplete).

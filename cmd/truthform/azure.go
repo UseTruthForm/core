@@ -157,7 +157,7 @@ func checkLine(skips []snapshot.Skip, out string) string {
 
 // restoreAzure reads secrets from a file the operator controls; they go to
 // Azure and nowhere else.
-func restoreAzure(ctx context.Context, a *azureFlags, snap snapshot.Snapshot, valuesFile string, update bool, names map[string]string) int {
+func restoreAzure(ctx context.Context, a *azureFlags, snap snapshot.Snapshot, in *valuesInput, update bool, names map[string]string) int {
 	ad, err := a.connect(captureOnly)
 	if err != nil {
 		return fail(err)
@@ -166,7 +166,7 @@ func restoreAzure(ctx context.Context, a *azureFlags, snap snapshot.Snapshot, va
 	if bad := azarm.UnmatchedTypes(snap, ad.Policy.Types); len(bad) > 0 {
 		return fail(fmt.Errorf("--types: nothing in the snapshot matches %s; nothing was restored", strings.Join(bad, ", ")))
 	}
-	vals, err := readValues(valuesFile, snap, names)
+	vals, err := readValues(in, snap, names)
 	if err != nil {
 		return fail(err)
 	}
@@ -234,17 +234,13 @@ func restoreAzure(ctx context.Context, a *azureFlags, snap snapshot.Snapshot, va
 // holds back is not in the snapshot by now, and a value for it is not a
 // mistake; a held-back resource group is written Kind//name there and
 // Kind/name here (third review of #73).
-func readValues(file string, snap snapshot.Snapshot, names map[string]string) (map[string]map[string]any, error) {
-	if file == "" {
+func readValues(in *valuesInput, snap snapshot.Snapshot, names map[string]string) (map[string]map[string]any, error) {
+	if in == nil {
 		return nil, nil
 	}
-	b, err := os.ReadFile(file)
-	if err != nil {
-		return nil, err
-	}
 	var vals map[string]map[string]any
-	if err := yaml.Unmarshal(b, &vals); err != nil {
-		return nil, fmt.Errorf("%s: %w", file, err)
+	if err := yaml.Unmarshal(in.data, &vals); err != nil {
+		return nil, fmt.Errorf("%s: %w", in.name, err)
 	}
 	// Azure's names ignore case: a key is the object's in any case.
 	held := map[string]bool{}

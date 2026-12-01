@@ -460,7 +460,8 @@ func opaque(value string) bool {
 // called.
 func shaped(value string) bool {
 	v := strings.TrimSpace(value)
-	return privateKeyRE.MatchString(value) || signs(value) || authorization(value) || connRE.MatchString(value) || knownTokenRE.MatchString(v) || opaque(v)
+	return privateKeyRE.MatchString(value) || signs(value) || authorization(value) || authorizationIn(value) || connRE.MatchString(value) ||
+		knownTokenRE.MatchString(v) || opaque(v) || setsCredential(value) || flagThenValue(strings.Fields(value))
 }
 
 // certainlyNot reports a value that is no credential whatever its name
@@ -718,9 +719,25 @@ var flagValueRE = regexp.MustCompile(`(?s)^(-D|--?)?([A-Za-z_][A-Za-z0-9_.-]*=)(
 // flagAloneRE is a flag of a word or more whose value is the next word.
 var flagAloneRE = regexp.MustCompile(`^--?([A-Za-z][A-Za-z0-9_.-]+)$`)
 
-// shellVarRE is a value that is only a shell's variable ($DB_PASSWORD):
-// the credential is somewhere else, as with $(VAR).
-var shellVarRE = regexp.MustCompile(`^\$[A-Za-z_][A-Za-z0-9_]*$`)
+// shellVarRE is a value that only names a shell's variable ($DB_PASSWORD,
+// ${DB_PASSWORD}): the credential is somewhere else, as with $(VAR). One
+// with a default written into it (${PW:-hunter2}) is not that.
+var shellVarRE = regexp.MustCompile(`^\$(\{[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z_][A-Za-z0-9_]*)$`)
+
+// shellDefaultRE is a shell's variable with a default written into it
+// (${PW:-x}, ${PW:=x}, ${PW-x}): the default is the value written.
+var shellDefaultRE = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=](.*)\}$`)
+
+// notWritten reports a value that is no credential written in place: no
+// credential at all (certainlyNot), a variable's name, a command's output
+// read when it runs ($(cat /run/secrets/pw), `cat pw`), a placeholder.
+func notWritten(v string) bool {
+	v = strings.Trim(v, `"'`)
+	if m := shellDefaultRE.FindStringSubmatch(v); m != nil {
+		return notWritten(m[1]) // ${PW:-hunter2}: the default is written in place
+	}
+	return certainlyNot(v, false) || shellVarRE.MatchString(v) || strings.HasPrefix(v, "$(") || strings.HasPrefix(v, "`") || placeholderRE.MatchString(v)
+}
 
 // argsKey reports a key whose value is a command's words: a container's
 // args and command, and a chart's extraArgs, extraStartupArgs and the like.
@@ -750,38 +767,77 @@ func credentialFlag(word string) (string, bool) {
 
 // argumentHolds reports a word of a command, or a value given to a flag,
 // that is a credential: by the flag's name, when it has one, and by its
-// shape; a script in one word is read word by word.
+// shape, which reads every word of it (setsCredential); in a script, a
+// flag whose name says one and the word after it.
 func argumentHolds(name, value string) bool {
 	v := strings.Trim(value, `"'`)
-	if certainlyNot(v, false) || shellVarRE.MatchString(v) {
+	if notWritten(v) {
 		return false
 	}
 	if name != "" && saysCredential(name) && lastWord(name) != "stdin" && !filesPathRE.MatchString(v) {
 		return true
 	}
-	if shaped(value) {
-		return true
-	}
-	// Words that are no flag's value (a chart's extraStartupArgs, a
-	// script), or a value with words in it, are read word by word.
-	return (name == "" || strings.ContainsAny(value, " \t\n")) && wordsHold(strings.Fields(value))
+	return shaped(value)
 }
 
-// wordsHold reads a script's words as a command's: a name set to a
-// value, or a flag whose name says a credential and its value.
-func wordsHold(words []string) bool {
-	for i, w := range words {
-		w = strings.Trim(w, `"'`)
-		if _, name, v, ok := flagValue(w); ok {
-			if argumentHolds(name, v) {
-				return true
-			}
+// setsCredential reports a word, anywhere in a value, that sets a name
+// that says a credential to a value written in place: --db-password=x,
+// -Djavax.net.ssl.keyStorePassword=x, DB_PASSWORD=x, and a setting given
+// to a flag (--set=db.password=x, --from-literal=password=x). A shape,
+// read wherever a value is: an argument, a variable (JAVA_OPTS), a
+// chart's javaOpts or extraFlags, a line of text.
+func setsCredential(value string) bool {
+	if !strings.Contains(value, "=") {
+		return false
+	}
+	for _, w := range strings.Fields(value) {
+		if settingHolds(strings.Trim(w, `"'`), 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// settingHolds reports a word that sets a credential, or sets a name to
+// a word that does (--set=db.password=x).
+func settingHolds(word string, depth int) bool {
+	_, name, v, ok := flagValue(word)
+	if !ok || depth > 2 {
+		return false
+	}
+	v = strings.Trim(v, `"'`)
+	if saysCredential(name) && lastWord(name) != "stdin" && !notWritten(v) && !filesPathRE.MatchString(v) {
+		return true
+	}
+	return settingHolds(v, depth+1)
+}
+
+// flagThenValue reports, in a script's words, a flag whose name says a
+// credential and its value as the next word (--db-password hunter2). A
+// next word that begins with a dash is taken for a flag.
+func flagThenValue(words []string) bool {
+	for i := 0; i+1 < len(words); i++ {
+		name, ok := credentialFlag(strings.Trim(words[i], `"'`))
+		if !ok || name == "" {
 			continue
 		}
-		if name, ok := credentialFlag(w); ok && name != "" && i+1 < len(words) {
-			if next := words[i+1]; !strings.HasPrefix(next, "-") && argumentHolds(name, next) {
-				return true
-			}
+		next := strings.Trim(words[i+1], `"'`)
+		if !strings.HasPrefix(next, "-") && !notWritten(next) && !filesPathRE.MatchString(next) {
+			return true
+		}
+	}
+	return false
+}
+
+// authHeaderRE is an Authorization header written in a longer value (a
+// script's curl -H "Authorization: Bearer x"): what follows it, to the
+// end of its quote or line, is judged as a header's value is.
+var authHeaderRE = regexp.MustCompile(`(?i)authorization:\s*([^"'\r\n]+)`)
+
+func authorizationIn(value string) bool {
+	for _, m := range authHeaderRE.FindAllStringSubmatch(value, -1) {
+		if authorization(m[1]) {
+			return true
 		}
 	}
 	return false

@@ -18,8 +18,8 @@ import (
 // lower the number. What survives is listed in docs/guide.md, under what
 // is not caught.
 const (
-	corpusPlanted   = 1465
-	corpusSurvivors = 207
+	corpusPlanted   = 1563
+	corpusSurvivors = 221
 )
 
 // plant is one credential put in one place.
@@ -306,6 +306,14 @@ func corpus() []plant {
 		"-p x":                     func(v string) []any { return []any{"mysql", "-u", "root", "-p", v} },
 		"-px":                      func(v string) []any { return []any{"mysql", "-u", "root", "-p" + v} },
 		"--pin=x":                  func(v string) []any { return []any{"start", "--pin=" + v} },
+		"--set=db.password=x":      func(v string) []any { return []any{"upgrade", "app", "--set=db.password=" + v} },
+		"--from-literal=password=x": func(v string) []any {
+			return []any{"kubectl", "create", "secret", "generic", "db", "--from-literal=password=" + v}
+		},
+		"a script, a default in a variable": func(v string) []any { return []any{"sh", "-c", "app --db-password=${PW:-" + v + "}"} },
+		"a script, an Authorization header": func(v string) []any {
+			return []any{"sh", "-c", `curl -H "Authorization: Bearer ` + v + v + `" https://api.example.com`}
+		},
 	} {
 		for where, place := range map[string]func(w []any) map[string]any{
 			"a container's args": func(w []any) map[string]any {
@@ -326,12 +334,23 @@ func corpus() []plant {
 				return map[string]any{"apiVersion": "tekton.dev/v1", "kind": "Task", "metadata": md(), "spec": map[string]any{"steps": []any{map[string]any{"name": "s", "args": w}}}}
 			},
 			"a release's extraArgs": func(w []any) map[string]any { return release(map[string]any{"extraArgs": w}) },
+			"a tekton step's script": func(w []any) map[string]any {
+				return map[string]any{"apiVersion": "tekton.dev/v1", "kind": "Task", "metadata": md(), "spec": map[string]any{"steps": []any{
+					map[string]any{"name": "s", "script": "#!/bin/sh\n" + joined(w) + "\n"}}}}
+			},
+			"an argo script's source": func(w []any) map[string]any {
+				return map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "WorkflowTemplate", "metadata": md(), "spec": map[string]any{"templates": []any{
+					map[string]any{"name": "t", "script": map[string]any{"image": "x", "source": joined(w) + "\n"}}}}}
+			},
+			"a variable that holds a command line": func(w []any) map[string]any {
+				return map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": md(), "spec": map[string]any{"template": map[string]any{"spec": pod(variable("JAVA_OPTS", joined(w)))}}}
+			},
+			"a chart's javaOpts": func(w []any) map[string]any { return release(map[string]any{"javaOpts": joined(w)}) },
+			"a chart's extraFlags": func(w []any) map[string]any {
+				return release(map[string]any{"primary": map[string]any{"extraFlags": joined(w)}})
+			},
 			"a release's extraStartupArgs as one string": func(w []any) map[string]any {
-				s := make([]string, len(w))
-				for i, e := range w {
-					s[i] = e.(string)
-				}
-				return release(map[string]any{"extraStartupArgs": strings.Join(s, " ")})
+				return release(map[string]any{"extraStartupArgs": joined(w)})
 			},
 		} {
 			one(what+" in "+where, func(m string) map[string]any { return place(form("plain-" + m)) })
@@ -385,4 +404,14 @@ func TestCorpusSurvivors(t *testing.T) {
 		sort.Strings(lines)
 		t.Logf("survivors by kind:\n%s", strings.Join(lines, "\n"))
 	}
+}
+
+// joined is a command's words as one line, as a script or a variable has
+// them.
+func joined(w []any) string {
+	s := make([]string, len(w))
+	for i, e := range w {
+		s[i] = e.(string)
+	}
+	return strings.Join(s, " ")
 }

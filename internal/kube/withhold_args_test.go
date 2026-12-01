@@ -64,6 +64,22 @@ func TestCommandArgumentsAreRead(t *testing.T) {
 			"extraStartupArgs": "--db-password=hunter2pw"}}}), nil},
 		"an application's args in valuesObject": {k8sObj("Application", "argocd", "kc", nil, map[string]any{"apiVersion": "argoproj.io/v1alpha1", "spec": map[string]any{"source": map[string]any{
 			"repoURL": "https://charts.example.com", "helm": map[string]any{"valuesObject": map[string]any{"args": words("start", "--db-password=hunter2pw")}}}}}), []string{"start"}},
+		"a setting given to a flag": {deployment(map[string]any{"args": words("upgrade", "app", "--set=db.password=hunter2pw", "--set=image.tag=1.2")}),
+			[]string{"--set=image.tag=1.2"}},
+		"a secret made from a literal in a job": {deployment(map[string]any{"command": words("kubectl", "create", "secret", "generic", "db", "--from-literal=password=hunter2pw")}),
+			[]string{"kubectl"}},
+		"a default written into a variable": {deployment(map[string]any{"args": words("sh", "-c", "app --db-password=${PW:-hunter2pw}")}), []string{"sh"}},
+		"an Authorization header in a script": {deployment(map[string]any{"command": words("sh", "-c"),
+			"args": words(`curl -fsS -H "Authorization: Bearer hunter2pwhunter2pwhunter2pw" https://api.example.com/hook`)}), []string{"sh"}},
+		"JAVA_OPTS, a variable": {deployment(map[string]any{"env": []any{map[string]any{"name": "JAVA_OPTS", "value": "-Xmx1g -Ddb.password=hunter2pw"}}}), []string{"JAVA_OPTS"}},
+		"a chart's javaOpts": {k8sObj("HelmRelease", "auth", "kc", nil, map[string]any{"apiVersion": "helm.toolkit.fluxcd.io/v2", "spec": map[string]any{"values": map[string]any{
+			"javaOpts": "-Xmx1g -Djavax.net.ssl.trustStorePassword=hunter2pw"}}}), nil},
+		"a chart's extraFlags": {k8sObj("HelmRelease", "db", "mariadb", nil, map[string]any{"apiVersion": "helm.toolkit.fluxcd.io/v2", "spec": map[string]any{"values": map[string]any{
+			"primary": map[string]any{"extraFlags": "--max-connections=200 --replication-password=hunter2pw"}}}}), nil},
+		"a tekton step's script": {k8sObj("Task", "ci", "t", nil, map[string]any{"apiVersion": "tekton.dev/v1", "spec": map[string]any{"steps": []any{
+			map[string]any{"name": "push", "image": "x", "script": "#!/bin/sh\nnpm publish --token hunter2pw\n"}}}}), []string{"push"}},
+		"an argo script's source": {k8sObj("WorkflowTemplate", "ci", "w", nil, map[string]any{"apiVersion": "argoproj.io/v1alpha1", "spec": map[string]any{"templates": []any{
+			map[string]any{"name": "t", "script": map[string]any{"image": "x", "source": "export DB_PASSWORD=hunter2pw\npython run.py\n"}}}}}), nil},
 		"an application's args in values as text": {k8sObj("Application", "argocd", "kc", nil, map[string]any{"apiVersion": "argoproj.io/v1alpha1", "spec": map[string]any{"source": map[string]any{
 			"repoURL": "https://charts.example.com", "helm": map[string]any{"values": "args:\n  - start\n  - --db-password=hunter2pw\n"}}}}), nil},
 	} {
@@ -95,10 +111,15 @@ func TestCommandArgumentsThatAreNoCredential(t *testing.T) {
 			"--authorization-mode=Node,RBAC", "--token-auth-file=/etc/k/tokens.csv", "--client-ca-file=/etc/k/ca.crt"),
 		"a controller's settings": words("--leader-elect=true", "--metrics-bind-address=:8080", "--health-probe-bind-address=:8081",
 			"--zap-log-level=info", "--token-ttl=1h", "--secret-name=app-tls", "--existing-secret=app-db", "--key-prefix=app/"),
-		"a password read from standard input": words("login", "--password-stdin", "registry.example.com"),
-		"a flag alone, then a flag":           words("--insecure", "--password", "--verbose"),
-		"a short flag":                        words("mysql", "-u", "root", "-p", "--host=db"),
-		"booleans":                            words("--auth=false", "--enable-token=true"),
+		"a password read from standard input":      words("login", "--password-stdin", "registry.example.com"),
+		"a flag alone, then a flag":                words("--insecure", "--password", "--verbose"),
+		"a short flag":                             words("mysql", "-u", "root", "-p", "--host=db"),
+		"booleans":                                 words("--auth=false", "--enable-token=true"),
+		"a password read from a file when it runs": words("sh", "-c", `app --db-password="$(cat /run/secrets/db-password)" --api-key=`+"`cat /run/key`"),
+		"a header that reads a variable":           words("sh", "-c", `curl -H "Authorization: Bearer $TOKEN" https://api.example.com`),
+		"a header that reads a file":               words("sh", "-c", `curl -H "Authorization: Bearer $(cat /var/run/secrets/token)" https://api.example.com`),
+		"settings given to a flag":                 words("upgrade", "app", "--set=image.tag=1.2", "--set", "replicaCount=3"),
+		"a password policy":                        words("--password-min-length=12", "--token-lifetime=3600"),
 	} {
 		t.Run(name, func(t *testing.T) {
 			obj := deployment(map[string]any{"args": args})
@@ -186,5 +207,20 @@ func TestAChartsArgumentOfSeveralLinesIsStillReadAsText(t *testing.T) {
 	withholdEnv(obj)
 	if b, _ := json.Marshal(obj); strings.Contains(string(b), "hunter2pw") {
 		t.Errorf("the credential is in the snapshot: %s", b)
+	}
+}
+
+// The word after a flag is found by its place. Where the source's words
+// moved between the capture and the restore, the word in that place is
+// another flag's value: the restore refuses it, and does not give it as
+// the password.
+func TestAWordAfterAFlagIsNotTakenFromAnotherPlace(t *testing.T) {
+	live := deployment(map[string]any{"args": words("start", "--db-password", "hunter2pw")})
+	snap := deepCopy(live)
+	withholdEnv(snap)
+	moved := deployment(map[string]any{"args": words("start", "--hostname", "auth.example.com", "--db-password", "hunter2pw")})
+	body := deepCopy(snap)
+	if err := fillFrom(moved, body, withheldEnv(body)); err == nil {
+		t.Errorf("filled from words that moved: %v", body)
 	}
 }

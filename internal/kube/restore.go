@@ -283,6 +283,12 @@ func fillFrom(live, body map[string]any, paths []string) error {
 		if !ok {
 			continue
 		}
+		if t.rule == ruleArgument && (t.name != "" || sl.name != "") && t.keep == "" && sl.keep == "" && sl.name != t.name {
+			// The word after a flag is found by its place: where the
+			// source's words have moved, the word there is the value of
+			// another flag, or of none, and is no value for this one.
+			continue
+		}
 		v := sl.value
 		if sl.keep != t.keep {
 			// A word read two ways: the snapshot's whole (a build before

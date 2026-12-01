@@ -1002,6 +1002,8 @@ func (w *walker) args(l []any, p string, text bool) bool {
 //     container's, an init container's, a probe's, a workflow step's),
 //     and in free-form values args, extraArgs and their like, as a list
 //     or as one string (see args)
+//   - a script run as a command: a Tekton step's script, an Argo script
+//     template's source
 //
 // A slot is found by where it is and never by what it holds, so that a
 // restore finds the same slots in a snapshot whose values are gone. Each
@@ -1059,6 +1061,11 @@ func slots(obj map[string]any) []slot {
 					continue
 				case isStr && urlFields[k]:
 					w.out = append(w.out, slot{path: p, name: k, value: s, set: func(v any) { x[k] = v }, rule: ruleURL})
+					continue
+				case isStr && (k == "script" || k == "source" && strings.HasSuffix(path, "script")):
+					// A script run as a command: a Tekton step's, an Argo
+					// script template's source.
+					w.out = append(w.out, slot{path: p, value: s, set: func(v any) { x[k] = v }, rule: ruleArgument})
 					continue
 				case isList && argsKey(k) && w.args(l, p, false):
 					// A command's words. What is no word in it is read as

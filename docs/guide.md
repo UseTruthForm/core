@@ -174,18 +174,31 @@ What a snapshot does not hold, by design:
   `endpoint`, `repo`, `address`, `uri`, `dsn`), any name in it is
   withheld unless it is over SSH.
 
-  A command's words: a container's `command` and `args` (init
-  containers, probes, Argo's and Tekton's steps too), and in a chart's
-  values `args`, `extraArgs`, `extraStartupArgs` and their like. A word
-  that sets a name (`--db-password=hunter2`, `-Djavax.net.ssl.keyStorePassword=hunter2`,
-  `DB_PASSWORD=hunter2`) is read by that name, and only its value is
-  withheld: the snapshot keeps `--db-password=`. The word after a flag
-  whose name says a credential (`--db-password hunter2`) is withheld
-  too, and any word by its shape. A script in one word (`sh -c "..."`)
-  is withheld whole when one of its words is. A value that only points
-  at another is kept: `--db-password=$(KC_DB_PASSWORD)`, and in a
-  script `$KC_DB_PASSWORD` and `${KC_DB_PASSWORD}`, as is
-  `--password-stdin`.
+  A command line, wherever it is written: a word that sets a name that
+  says a credential (`--db-password=hunter2`,
+  `-Djavax.net.ssl.keyStorePassword=hunter2`, `DB_PASSWORD=hunter2`, and
+  one given to a flag: `--set=db.password=hunter2`,
+  `--from-literal=password=hunter2`), a flag whose name says one and the
+  word after it (`--db-password hunter2`), and an `Authorization` header
+  in a longer value (`curl -H "Authorization: Bearer ..."`) are shapes,
+  read in any value: a variable (`JAVA_OPTS`), a chart's `javaOpts` or
+  `extraFlags`, a script, a line of a file.
+
+  A command's own words are each read apart: a container's `command` and
+  `args` (init containers, probes, Argo's and Tekton's steps too), a
+  Tekton step's `script`, an Argo script's `source`, and in a chart's
+  values `args`, `extraArgs`, `extraStartupArgs` and their like. Of a
+  word that sets a name only its value is withheld: the snapshot keeps
+  `--db-password=`, and a restore writes the flag back with the value.
+  The word after such a flag is withheld whole, and a script in one word
+  (`sh -c "..."`) is withheld whole when it holds one.
+
+  Kept, in a command line: a value that is not written there. That is
+  `--db-password=$(KC_DB_PASSWORD)`, and in a script `$KC_DB_PASSWORD`,
+  `${KC_DB_PASSWORD}` or what a command reads when it runs
+  (`$(cat /run/secrets/db-password)`); `--password-stdin`; a file's path.
+  A default written into a variable (`${PW:-hunter2}`) is written there,
+  and is withheld.
 
   Text is withheld whole when a credential is in it: an application's
   `values`, `templatePatch` and `elementsYaml`, a `patch`, and any value
@@ -216,24 +229,25 @@ What a snapshot does not hold, by design:
     name;
   - `credentials: {name: admin, key: ...}`: a `key` beside a `name` is
     read as the name of a key;
-  - a config file a ConfigMap holds (`application.properties`,
-    `redis.conf`): a ConfigMap's value is read for its shape, not as a
-    file. In a chart's values, a file with no `name=value` or
-    `name: value` in it (`requirepass ...`);
+  - a config file a ConfigMap holds, where a credential is set with a
+    colon or a space (`password: hunter2` in an `app.yaml`,
+    `requirepass hunter2` in a `redis.conf`): a ConfigMap's value is read
+    for its shape, not as a file, and `name=value` is a shape. In a
+    chart's values, a file with no `name=value` or `name: value` in it
+    (`requirepass ...`);
   - an annotation;
-  - in a command's words, a flag of one letter (`-p hunter2`,
-    `-phunter2`: `-p` is a port as often as a password), and a flag whose
-    name says nothing (`--pin=1234`);
+  - in a command line, a flag of one letter (`-p hunter2`, `-phunter2`:
+    `-p` is a port as often as a password), a flag whose name says
+    nothing (`--pin=1234`), and a value that begins with a dash given as
+    the word after its flag (`--db-password -x9`), which is read as a
+    flag;
   - a field of a custom resource that is none of the above
     (`spec.adminPassword` of a database operator's object), unless its
     shape says so and it is called `url`, `address`, `uri`, `dsn` or the
     like;
   - in a URL: a password with a space in it, one with a slash in it
     before a host with no dot and no port, and `?key=` or `?code=`;
-  - text on one line: a value such as `extra: "DB_PASSWORD=hunter2"` or
-    `javaOpts: "-Ddb.password=hunter2"` under a name that says nothing
-    (only a value of several lines is read line by line);
-  - in a document as text, a credential in a comment
+  - in a document as text, a credential in a comment set with a colon
     (`# password: hunter2`), and a template with a default written into
     it where the document still reads as YAML
     (`password: {{ .Values.pw | default "hunter2" }}`, unquoted: YAML

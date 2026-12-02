@@ -212,7 +212,7 @@ func captureAWS(ctx context.Context, a *awsFlags, out string) int {
 // restoreAWS reads write-only values from a file the operator controls; they
 // go to AWS and nowhere else. A dry run's client is the read-only one, which
 // refuses every write, whatever the restore would do.
-func restoreAWS(ctx context.Context, a *awsFlags, snap snapshot.Snapshot, valuesFile string, update, dryRun bool) int {
+func restoreAWS(ctx context.Context, a *awsFlags, snap snapshot.Snapshot, vals *valuesInput, update, dryRun bool) int {
 	ad, err := a.connect(ctx, captureOnly || dryRun)
 	if err != nil {
 		return fail(err)
@@ -226,13 +226,9 @@ func restoreAWS(ctx context.Context, a *awsFlags, snap snapshot.Snapshot, values
 	if snap, err = retarget(ctx, ad, snap); err != nil {
 		return fail(err)
 	}
-	if valuesFile != "" {
-		b, err := os.ReadFile(valuesFile)
-		if err != nil {
-			return fail(err)
-		}
-		if err := yaml.Unmarshal(b, &ad.Options.Values); err != nil {
-			return fail(fmt.Errorf("%s: %w", valuesFile, err))
+	if vals != nil {
+		if err := yaml.Unmarshal(vals.data, &ad.Options.Values); err != nil {
+			return fail(fmt.Errorf("%s: %w", vals.name, err))
 		}
 	}
 	results := ad.Restore(ctx, snap)

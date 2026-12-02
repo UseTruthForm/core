@@ -174,7 +174,7 @@ func (s *saasFlags) connectRestore(platform string, dryRun bool) (*saas.Adapter,
 	return s.connect(platform, captureOnly || dryRun)
 }
 
-func restoreSaaS(ctx context.Context, platform string, s *saasFlags, snap snapshot.Snapshot, valuesFile string, update, dryRun bool) int {
+func restoreSaaS(ctx context.Context, platform string, s *saasFlags, snap snapshot.Snapshot, vals *valuesInput, update, dryRun bool) int {
 	ad, err := s.connectRestore(platform, dryRun)
 	if err != nil {
 		return fail(err)
@@ -183,13 +183,9 @@ func restoreSaaS(ctx context.Context, platform string, s *saasFlags, snap snapsh
 	if dryRun {
 		dryRunOut = &dryNotes{}
 	}
-	if valuesFile != "" {
-		b, err := os.ReadFile(valuesFile)
-		if err != nil {
-			return fail(err)
-		}
-		if err := yaml.Unmarshal(b, &ad.Options.Values); err != nil {
-			return fail(fmt.Errorf("%s: %w", valuesFile, err))
+	if vals != nil {
+		if err := yaml.Unmarshal(vals.data, &ad.Options.Values); err != nil {
+			return fail(fmt.Errorf("%s: %w", vals.name, err))
 		}
 	}
 	var results []snapshot.Result

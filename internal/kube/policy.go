@@ -638,6 +638,7 @@ const (
 	ruleParam           // a parameter named in full: as a free-form value, and as a variable
 	ruleText            // a document as text: withheld whole if a credential is in it
 	ruleBinary          // a ConfigMap's binary key: its name, and what it is when read as text
+	ruleArgument        // a word of a command: by the flag it is given to, and its shape (argumentHolds)
 )
 
 // slot is one value withholdEnv may withhold: an env entry, a ConfigMap
@@ -655,6 +656,12 @@ type slot struct {
 	number bool
 	// under: it is under a name that says a credential (password: {x: y}).
 	under bool
+	// keep: the slot is the value of a word that sets a name
+	// (--db-password=x), and this is what stays of the word (see args).
+	keep string
+	// text: a command's word in free-form values, which the rule before
+	// read as text when it has lines or is JSON; it still is.
+	text bool
 }
 
 // withheld reports whether the slot's value is to be withheld.
@@ -663,6 +670,8 @@ func (sl slot) withheld() bool {
 	switch sl.rule {
 	case ruleText:
 		return textHolds(v)
+	case ruleArgument:
+		return argumentHolds(sl.name, v) || sl.text && (strings.Contains(v, "\n") || jsonText(v)) && textHolds(v)
 	case ruleURL:
 		return addressSignsIn(v) || urlPasswordRE.MatchString(v) || shaped(v)
 	case ruleNamed:
@@ -873,9 +882,25 @@ func (w *walker) values(v any, path, was, above string, under bool) {
 				name = patched
 			}
 			below := (under || underSays(name)) && !refRE.MatchString(name)
+			if s, isStr := c.(string); isStr && argsKey(name) && !under {
+				// A command's words as one string (extraStartupArgs).
+				w.out = append(w.out, slot{path: p, value: s, set: func(v any) { x[k] = v }, rule: ruleArgument, text: true})
+				continue
+			}
 			// What names a thing does so under any name
 			// (credentials: {existingSecret: x}).
 			if w.leaf(c, p, name, under && !namesAThing(name), func(v any) { x[k] = v }) {
+				continue
+			}
+			if l, isList := c.([]any); isList && argsKey(name) && !under && w.args(l, p, true) {
+				// A command's words (args, extraArgs). What is no word in
+				// it is read as anything is.
+				names := items(l)
+				for i, e := range l {
+					if _, word := e.(string); !word {
+						w.values(e, p+"["+strconv.Itoa(i)+"]", o+"["+names[i]+"]", name, below)
+					}
+				}
 				continue
 			}
 			if l, isList := c.([]any); isList {
@@ -923,6 +948,41 @@ func (w *walker) leafPair(x map[string]any, path string, under bool) bool {
 	return true
 }
 
+// args adds each word of a command (see argumentHolds) as a slot, at p
+// and its index. A word that sets a name (--db-password=x) is a slot for
+// its value, and the flag stays when it is withheld or filled; the word
+// after a flag whose name says a credential is a slot by that name; any
+// other word is one by its shape. Which a word is is read from what the
+// snapshot keeps, so a restore finds the same slot. Reports whether l
+// held a word at all. text: they are free-form values (see slot.text).
+func (w *walker) args(l []any, p string, text bool) bool {
+	words := false
+	for i, e := range l {
+		s, ok := e.(string)
+		if !ok {
+			continue
+		}
+		words = true
+		at := p + "[" + strconv.Itoa(i) + "]"
+		whole := func(v any) { l[i] = v }
+		if i > 0 {
+			if prev, ok := l[i-1].(string); ok && !strings.HasPrefix(s, "-") {
+				if name, ok := credentialFlag(prev); ok && name != "" {
+					w.out = append(w.out, slot{path: at, name: name, value: s, set: whole, rule: ruleArgument, text: text})
+					continue
+				}
+			}
+		}
+		if keep, name, value, ok := flagValue(s); ok {
+			set := func(v any) { t, _ := v.(string); l[i] = keep + t }
+			w.out = append(w.out, slot{path: at, name: name, value: value, set: set, rule: ruleArgument, keep: keep, text: text})
+			continue
+		}
+		w.out = append(w.out, slot{path: at, value: s, set: whole, rule: ruleArgument, text: text})
+	}
+	return words
+}
+
 // slots finds every value of obj that may be withheld:
 //
 //   - every env entry with a literal value (any list under "env" whose
@@ -938,6 +998,12 @@ func (w *walker) leafPair(x map[string]any, path string, under bool) bool {
 //     inputs; and as text its values, templatePatch and elementsYaml, and
 //     a patch of any of them
 //   - an Argo workflow's parameters and their defaults
+//   - each word of a command: any list called args or command (a
+//     container's, an init container's, a probe's, a workflow step's),
+//     and in free-form values args, extraArgs and their like, as a list
+//     or as one string (see args)
+//   - a script run as a command: a Tekton step's script, an Argo script
+//     template's source
 //
 // A slot is found by where it is and never by what it holds, so that a
 // restore finds the same slots in a snapshot whose values are gone. Each
@@ -995,6 +1061,22 @@ func slots(obj map[string]any) []slot {
 					continue
 				case isStr && urlFields[k]:
 					w.out = append(w.out, slot{path: p, name: k, value: s, set: func(v any) { x[k] = v }, rule: ruleURL})
+					continue
+				case isStr && (k == "script" || k == "source" && strings.HasSuffix(path, "script")):
+					// A script run as a command: a Tekton step's, an Argo
+					// script template's source.
+					w.out = append(w.out, slot{path: p, value: s, set: func(v any) { x[k] = v }, rule: ruleArgument})
+					continue
+				case isList && argsKey(k) && w.args(l, p, false):
+					// A command's words. What is no word in it is read as
+					// anything is.
+					names := items(l)
+					for i, e := range l {
+						if _, word := e.(string); !word {
+							at := "[" + names[i] + "]"
+							walk(e, p+at, o+at)
+						}
+					}
 					continue
 				case isList && urlLists[k]:
 					strs := false

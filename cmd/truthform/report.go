@@ -78,10 +78,10 @@ func writeReport(dir string, s snapshot.Snapshot, title string) error {
 
 	if rows := plainCredentials(s); len(rows) > 0 {
 		w("## Credentials in plain configuration: %s\n\n", count(len(rows), "object"))
-		w("These values are named like credentials, or are URLs with a password in them, and are set as plain configuration (a workload's environment, a ConfigMap) rather than in a Secret. ")
+		w("These values are named like credentials, or are URLs with a password in them, and are set as plain configuration (a workload's environment or command line, a ConfigMap) rather than in a Secret. ")
 		w("Their values were withheld from this snapshot, but anyone who can read the workload can read them, and they are usually in its source too (Helm values, manifests). ")
-		w("Move each into a Secret and reference it with `valueFrom.secretKeyRef`. A restore needs them supplied (`--secrets-from-context`).\n\n")
-		w("| Object | Values (container/variable, or data/key) |\n|---|---|\n")
+		w("Move each into a Secret and reference it with `valueFrom.secretKeyRef`; an argument then reads the variable as `$(NAME)`. A restore needs them supplied (`--secrets-from` or `--secrets-from-context`).\n\n")
+		w("| Object | Values (container/variable, data/key, or where in the object) |\n|---|---|\n")
 		for _, r := range rows {
 			w("| %s | %s |\n", md(r[0]), md(r[1]))
 		}

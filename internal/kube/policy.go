@@ -624,18 +624,6 @@ func withholdEnv(obj map[string]any) []string {
 	return paths
 }
 
-// metadataOf is obj's metadata, made if obj has none, so that what was
-// withheld can be written there: an object read from a file need not have
-// any, and one without would otherwise stop the capture.
-func metadataOf(obj map[string]any) map[string]any {
-	md, ok := obj["metadata"].(map[string]any)
-	if !ok {
-		md = map[string]any{}
-		obj["metadata"] = md
-	}
-	return md
-}
-
 func hasWithheld(obj map[string]any) bool {
 	md, _ := obj["metadata"].(map[string]any)
 	ann, _ := md["annotations"].(map[string]any)
@@ -1330,3 +1318,15 @@ func allPlatform(mgrs []string) bool {
 func list(v any) []any { l, _ := v.([]any); return l }
 
 func strOf(v any) string { s, _ := v.(string); return s }
+
+// metadataOf is obj's metadata, made if obj has none, so that what was
+// withheld can be written there: an object read from a file need not have
+// any, and one without would otherwise stop the capture.
+func metadataOf(obj map[string]any) map[string]any {
+	md, ok := obj["metadata"].(map[string]any)
+	if !ok {
+		md = map[string]any{}
+		obj["metadata"] = md
+	}
+	return md
+}

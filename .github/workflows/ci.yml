@@ -3,7 +3,8 @@ name: ci
 # - only on pull requests, and only when code, tests or scripts change
 # - a newer push cancels the run still going for the same PR
 # - one job: vet, gofmt, unit tests and the API-server restore drill
-#   (two real API servers, no Docker, ~20s)
+#   (two real API servers, no Docker, ~20s); beside it, each fuzz target
+#   for 20s
 # - the slower kind drill (running controllers) only when the PR carries the
 #   "full-drill" label, or when started by hand
 # The local Tilt loop runs all of this for free before anything is pushed.
@@ -65,6 +66,17 @@ jobs:
       - run: go test -tags captureonly -count=1 ./cmd/truthform/
       # Known vulnerabilities in Go or a module, in the binary as built.
       - run: bash scripts/vulncheck.sh
+  # Each fuzz target searches past its seeds for a while: what a capture
+  # reads, and what a restore is given, is not ours to choose.
+  fuzz:
+    if: github.event.action != 'labeled'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: FUZZTIME=20s bash scripts/fuzz.sh
   drill-kind:
     if: (github.event_name == 'workflow_dispatch' && inputs.full-drill) || contains(github.event.pull_request.labels.*.name, 'full-drill')
     needs: test

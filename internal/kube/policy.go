@@ -565,7 +565,7 @@ func withhold(obj map[string]any) []string {
 	}
 	sort.Strings(sorted)
 	obj["data"] = data
-	md, _ := obj["metadata"].(map[string]any)
+	md := metadataOf(obj)
 	ann, _ := md["annotations"].(map[string]any)
 	if ann == nil {
 		ann = map[string]any{}
@@ -614,7 +614,7 @@ func withholdEnv(obj map[string]any) []string {
 		return nil
 	}
 	sort.Strings(paths)
-	md, _ := obj["metadata"].(map[string]any)
+	md := metadataOf(obj)
 	ann, _ := md["annotations"].(map[string]any)
 	if ann == nil {
 		ann = map[string]any{}
@@ -1023,15 +1023,17 @@ func slots(obj map[string]any) []slot {
 		if d, ok := obj["data"].(map[string]any); ok {
 			for k, v := range d {
 				if s, ok := v.(string); ok {
-					at := "data[" + k + "]"
-					w.out = append(w.out, slot{path: at, was: at, name: k, value: s, set: func(x any) { d[k] = x }})
+					// A key's text as a path's: the same for every key a
+					// cluster allows ([-._a-zA-Z0-9]), and one path still for
+					// a key with a comma read from a file.
+					w.out = append(w.out, slot{path: "data[" + pathPart(k) + "]", was: "data[" + k + "]", name: k, value: s, set: func(x any) { d[k] = x }})
 				}
 			}
 		}
 		if d, ok := obj["binaryData"].(map[string]any); ok {
 			for k, v := range d {
 				if s, ok := v.(string); ok {
-					w.out = append(w.out, slot{path: "binaryData[" + k + "]", name: k, value: s, set: func(x any) { d[k] = x }, rule: ruleBinary})
+					w.out = append(w.out, slot{path: "binaryData[" + pathPart(k) + "]", name: k, value: s, set: func(x any) { d[k] = x }, rule: ruleBinary})
 				}
 			}
 		}
@@ -1316,3 +1318,15 @@ func allPlatform(mgrs []string) bool {
 func list(v any) []any { l, _ := v.([]any); return l }
 
 func strOf(v any) string { s, _ := v.(string); return s }
+
+// metadataOf is obj's metadata, made if obj has none, so that what was
+// withheld can be written there: an object read from a file need not have
+// any, and one without would otherwise stop the capture.
+func metadataOf(obj map[string]any) map[string]any {
+	md, ok := obj["metadata"].(map[string]any)
+	if !ok {
+		md = map[string]any{}
+		obj["metadata"] = md
+	}
+	return md
+}

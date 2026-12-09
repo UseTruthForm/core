@@ -149,6 +149,10 @@ func about(parts []string) bool {
 // saysCredential reports a name that says its value is a credential. A
 // dotted name is read by its last part (auth.existingSecret is
 // existingSecret, db.password is password).
+// SaysCredential reports a name that says its value is a credential:
+// DB_PASSWORD, apiKey, administratorLoginPassword, a connection string.
+func SaysCredential(name string) bool { return saysCredential(name) }
+
 func saysCredential(name string) bool {
 	if i := strings.LastIndexAny(name, "./"); i >= 0 && i < len(name)-1 {
 		name = name[i+1:]

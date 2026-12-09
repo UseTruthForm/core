@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/usetruthform/core/internal/redact"
 	"github.com/usetruthform/core/internal/snapshot"
 )
 
@@ -110,7 +111,8 @@ func TestSlotPathsAreOnePerValue(t *testing.T) {
 // What the API server says of an object it refuses does not repeat a value
 // that was supplied for it.
 func TestRedacted(t *testing.T) {
-	got := redacted(`spec.env[0].value: Invalid value: "s3cr3t-value": must match ^x`, []string{"s3cr3t-value", "ab", ""})
+	r := redact.New("(a supplied value)", []byte("s3cr3t-value"), []byte("ab"), nil)
+	got := r.String(`spec.env[0].value: Invalid value: "s3cr3t-value": must match ^x`)
 	if strings.Contains(got, "s3cr3t") || !strings.Contains(got, "(a supplied value)") || !strings.Contains(got, "must match") {
 		t.Errorf("redacted: %q", got)
 	}

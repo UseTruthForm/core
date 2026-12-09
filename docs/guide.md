@@ -471,8 +471,11 @@ truthform restore --platform aws --region us-east-2 --from snap/aws --values sec
   applied. One that cannot be read stops the restore, and nothing is
   applied. What was read is taken out of all the restore prints: standard
   output, standard error and `--json`, a platform's error quoting a value
-  it refused included. A value shorter than four characters is the one
-  exception. A map with `from` and another key, or whose `from` is not
+  it refused included, in each form it may be quoted in (as JSON or Go
+  quote it, as base64, as a URL escapes it). So is a value written in the
+  file under a name that says it is a credential (`password`,
+  `administratorLoginPassword`, `apiKey`). A value shorter than four
+  characters is the one exception. A map with `from` and another key, or whose `from` is not
   text, is a value like any other. A `diff` given the file reads its
   references the same way.
 - **Names held by deleted resources (Azure):** a deleted key vault, Cognitive
@@ -822,6 +825,14 @@ value is read, sent to the cluster, and written nowhere else. No message
 repeats one, nor an `exec:` command, nor text in the file that is not
 what a sources file holds. With `--secrets-from-context` as well, a
 Secret the file does not name is read from that cluster.
+
+What the cluster says of an object it refuses is printed without any
+value put into it, from the file or from the source cluster. An API
+server, and an admission webhook in front of it, may quote the object
+it was sent, and not as the value was given: a Secret's value as base64,
+a string as Go or JSON quotes it (`"pa\"ss"`). Each value is taken out
+in each of those forms, and as a URL escapes it. A value shorter than
+four characters is left.
 
 A credential that was set as plain configuration (a variable in a
 workload, a URL that signs in) is withheld from the snapshot like a

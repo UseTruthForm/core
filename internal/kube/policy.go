@@ -536,10 +536,19 @@ func normalize(group, resource string, obj map[string]any) []string {
 }
 
 // withhold replaces every secret value with "" and records the key names.
+// An annotation that holds a copy of the Secret, as a tool that applies
+// one may keep (kapp's original, Rancher's applied), is taken out with
+// them.
 func withhold(obj map[string]any) []string {
 	if md, _ := obj["metadata"].(map[string]any); md != nil {
 		if ann, ok := md["annotations"].(map[string]any); ok {
 			delete(ann, WithheldAnnotation) // this capture's word, not the live object's
+			values := secretValues(obj)
+			for k, v := range ann {
+				if s, _ := v.(string); holdsSecret(s, values) {
+					delete(ann, k)
+				}
+			}
 			if len(ann) == 0 {
 				delete(md, "annotations")
 			}
@@ -573,6 +582,49 @@ func withhold(obj map[string]any) []string {
 	}
 	ann[WithheldAnnotation] = strings.Join(sorted, ",")
 	return sorted
+}
+
+// secretValues are a Secret's values, as its data and stringData hold
+// them and as they are: data's decoded from base64.
+func secretValues(obj map[string]any) []string {
+	var out []string
+	for _, field := range []string{"data", "stringData"} {
+		d, _ := obj[field].(map[string]any)
+		for _, v := range d {
+			s, _ := v.(string)
+			out = append(out, s)
+			if field == "data" {
+				if b, err := base64.StdEncoding.DecodeString(s); err == nil {
+					out = append(out, string(b))
+				}
+			}
+		}
+	}
+	return out
+}
+
+// holdsSecret reports an annotation of a Secret that holds one of its
+// values, or a copy of a Secret (data or stringData in a JSON document),
+// whose values may be another's or the ones it had before. A value is
+// looked for only if it is long enough to be no word an annotation would
+// hold anyway: a service account's token Secret holds its namespace,
+// "default", and names its account, "default", in an annotation.
+func holdsSecret(annotation string, values []string) bool {
+	for _, v := range values {
+		if len(v) >= 12 && strings.Contains(annotation, v) {
+			return true
+		}
+	}
+	if !jsonText(annotation) {
+		return false
+	}
+	var doc map[string]any
+	if json.Unmarshal([]byte(annotation), &doc) != nil {
+		return false
+	}
+	_, data := doc["data"]
+	_, stringData := doc["stringData"]
+	return data || stringData
 }
 
 // withholdEnv replaces every credential set as plain configuration in obj
@@ -624,10 +676,42 @@ func withholdEnv(obj map[string]any) []string {
 	return paths
 }
 
+// hasWithheld reports an object something was withheld from: a Secret's
+// values or a credential set as configuration. Such an object is never
+// the same as another, whatever the two look like: what would tell them
+// apart is what was withheld.
 func hasWithheld(obj map[string]any) bool {
 	md, _ := obj["metadata"].(map[string]any)
 	ann, _ := md["annotations"].(map[string]any)
-	return strOf(ann[WithheldEnvAnnotation]) != ""
+	return strOf(ann[WithheldEnvAnnotation]) != "" || strOf(ann[WithheldAnnotation]) != ""
+}
+
+// credentialHeader reports an HTTP header that carries a credential
+// whatever its value looks like.
+func credentialHeader(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "authorization", "proxy-authorization", "cookie":
+		return true
+	}
+	return false
+}
+
+// settings reports a map of a storage driver's or provisioner's settings,
+// at key k under path in an object of kind: a CSI volume's
+// volumeAttributes (a PersistentVolume's, or a pod's inline volume), a
+// flexVolume's options, and a StorageClass's or a class like it's
+// parameters. A driver may be given a key there (accessKey,
+// storageAccountKey).
+func settings(k, path, kind string) bool {
+	switch {
+	case k == "volumeAttributes":
+		return true
+	case k == "options":
+		return strings.HasSuffix(path, "flexVolume")
+	case k == "parameters" && path == "":
+		return kind == "StorageClass" || kind == "VolumeAttributesClass" || kind == "VolumeSnapshotClass"
+	}
+	return false
 }
 
 // How a slot is judged.
@@ -639,6 +723,7 @@ const (
 	ruleText            // a document as text: withheld whole if a credential is in it
 	ruleBinary          // a ConfigMap's binary key: its name, and what it is when read as text
 	ruleArgument        // a word of a command: by the flag it is given to, and its shape (argumentHolds)
+	ruleHeader          // an HTTP header a probe or a hook sends: by its name, and as a variable
 )
 
 // slot is one value withholdEnv may withhold: an env entry, a ConfigMap
@@ -684,6 +769,11 @@ func (sl slot) withheld() bool {
 		return sl.under || named(sl.name, v)
 	case ruleParam:
 		return named(sl.name, v) || (credential(sl.name, v) && !certainlyNot(v, false))
+	case ruleHeader:
+		if credentialHeader(sl.name) && strings.TrimSpace(v) != "" && !notWritten(v) {
+			return true
+		}
+		return credential(sl.name, v) || named(sl.name, v)
 	case ruleBinary:
 		if v == "" {
 			return false
@@ -1058,6 +1148,24 @@ func slots(obj map[string]any) []slot {
 				switch {
 				case k == "env":
 					w.pairs(c, p, o, ruleVariable)
+					continue
+				case k == "httpHeaders" && isList:
+					// What a probe or a lifecycle hook sends
+					// (Authorization: Bearer ...).
+					w.pairs(c, p, o, ruleHeader)
+					continue
+				case isMap && settings(k, path, kind):
+					// A driver's or a provisioner's settings: each read as a
+					// variable is.
+					m := c.(map[string]any)
+					for mk, mv := range m {
+						if ms, ok := mv.(string); ok {
+							w.out = append(w.out, slot{path: join(p, valuesPart(mk)), name: mk, value: ms, set: func(v any) { m[mk] = v }})
+						}
+					}
+					continue
+				case isList && k == "mountOptions" && w.args(l, p, false):
+					// What a volume is mounted with (password=...).
 					continue
 				case isStr && urlFields[k]:
 					w.out = append(w.out, slot{path: p, name: k, value: s, set: func(v any) { x[k] = v }, rule: ruleURL})

@@ -778,9 +778,15 @@ secrets:
 | `op://<vault>/<item>/[<section>/]<field>` | 1Password, with the `op` CLI; each part is letters, digits, spaces, dots, dashes and underscores (give anything else by its ID) |
 | `azurekv://<vault>/<secret>[/<version>]` | Azure Key Vault, with the `az` CLI; each part is letters, digits and dashes |
 | `env:<NAME>` | an environment variable |
-| `file:<path>` | a file's whole content, byte for byte; a relative path is from where the command runs. On Windows write the path with forward slashes or in single quotes (`'file:C:\keys\db.txt'`): in double quotes YAML reads a backslash as an escape, so the file is refused as not YAML, or (`"file:C:\tmp\new.txt"`, where `\t` and `\n` are a tab and a newline) is read without complaint as another path, which fails only when the value is read |
+| `file:<path>` | a file's whole content, byte for byte; a relative path is from where the command runs. A regular file of 1 MiB at most: a FIFO, a device, a directory and anything under `/proc`, `/sys` or `/dev` (followed through links) are refused. On Windows write the path with forward slashes or in single quotes (`'file:C:\keys\db.txt'`): in double quotes YAML reads a backslash as an escape, so the file is refused as not YAML, or (`"file:C:\tmp\new.txt"`, where `\t` and `\n` are a tab and a newline) is read without complaint as another path, which fails only when the value is read |
 | `exec:<command>` | what a command prints, less its last line end; only with `--allow-exec` |
 | `empty:` | the empty value, for a key that holds nothing |
+
+The file decides what a restore reads and where it writes it, so whoever
+can change it can have a restore copy any value it can reach (a variable
+of the pipeline it runs in, a file on its machine) into a Secret in the
+target. Keep it where changes are reviewed, as code is (CODEOWNERS on
+it), and give the restore no more in its environment than it needs.
 
 A read that gives nothing is refused, so that a sign-in that lapsed does
 not restore an empty password: a key that is meant to be empty says so

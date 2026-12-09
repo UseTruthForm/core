@@ -1,11 +1,18 @@
 package sources
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 )
 
 const shell, shellFlag = "cmd", "/C"
+
+// openToRead opens a file to read. Windows has no FIFO to wait on.
+func openToRead(path string) (*os.File, error) { return os.Open(path) }
+
+// systemDirs: none on Windows; a device is no regular file.
+var systemDirs []string
 
 // wholeGroup, on Windows, gives cmd.exe the command as it was written: Go
 // would otherwise escape its quotes in a way cmd.exe does not read. What a

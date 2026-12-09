@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -552,7 +553,7 @@ func (r *Resolver) Resolve(ctx context.Context, ref string) ([]byte, error) {
 		}
 		v = []byte(s)
 	case "file":
-		if v, err = os.ReadFile(rest); err != nil {
+		if v, err = readFileRef(rest); err != nil {
 			return nil, fmt.Errorf("%s: %w", ref, err)
 		}
 	case "op":
@@ -608,6 +609,53 @@ func (r *Resolver) Resolve(ctx context.Context, ref string) ([]byte, error) {
 		r.cache = map[string][]byte{}
 	}
 	r.cache[ref] = v
+	return v, nil
+}
+
+// maxFile is the most a file: reference reads. A Kubernetes Secret holds
+// 1 MiB at most, and a value larger than that is no credential.
+const maxFile = 1 << 20
+
+// readFileRef reads what a file: reference names: a regular file, outside
+// the system's own directories, of 1 MiB at most. A FIFO, a device or a
+// file of the system's (/proc/self/environ) is no value a person put
+// there, and reading one could hang the restore or copy what the restore
+// itself holds into the target.
+func readFileRef(path string) ([]byte, error) {
+	// Where it is, whatever links lead there, before it is opened: opening
+	// some devices does something (/dev/watchdog starts a timer). A path
+	// that leads nowhere is left to the open below to say so.
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		if abs, err := filepath.Abs(real); err == nil {
+			for _, d := range systemDirs {
+				if abs == d || strings.HasPrefix(abs, d+string(filepath.Separator)) {
+					return nil, fmt.Errorf("%s is the system's, not a value's: read nothing under %s", abs, d)
+				}
+			}
+		}
+	}
+	f, err := openToRead(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("not a regular file (%s)", fi.Mode().Type())
+	}
+	if fi.Size() > maxFile {
+		return nil, fmt.Errorf("%d bytes, more than a value holds (1 MiB)", fi.Size())
+	}
+	v, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(v) > maxFile {
+		return nil, fmt.Errorf("more than a value holds (1 MiB)")
+	}
 	return v, nil
 }
 

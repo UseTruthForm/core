@@ -75,7 +75,8 @@ func readValuesFile(ctx context.Context, file string, allowExec bool, r *sources
 			if err != nil {
 				return fmt.Errorf("%s: %w; nothing was applied", file, err)
 			}
-			*node = yaml3.Node{Kind: yaml3.ScalarNode, Tag: "!!str", Value: string(v), Style: yaml3.DoubleQuotedStyle}
+			// Its anchor kept: an alias elsewhere (*x) names it.
+			*node = yaml3.Node{Kind: yaml3.ScalarNode, Tag: "!!str", Value: string(v), Style: yaml3.DoubleQuotedStyle, Anchor: node.Anchor}
 			in.read = append(in.read, v)
 			n++
 			return nil

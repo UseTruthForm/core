@@ -111,6 +111,24 @@ func TestWhatIsNoReferenceIsLeftAsItIs(t *testing.T) {
 
 // A reference that cannot be read stops the command before anything is
 // applied, and the message names the reference, never a value.
+// A reference named once (&pw) and used again (*pw) gives its value to
+// both places; replacing it must not leave the second naming nothing,
+// which no platform could read.
+func TestAReferenceUsedTwiceGivesBoth(t *testing.T) {
+	text := "A/one:\n  password: &pw {from: azurekv://kv-prod/shared}\nA/two:\n  password: *pw\n"
+	in, err := readValuesFile(context.Background(), valuesFileOf(t, text), false, fakeAz(map[string]string{"kv-prod/shared": "s3cret-shared"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]map[string]string
+	if err := yaml.Unmarshal(in.data, &got); err != nil {
+		t.Fatalf("%v\n%s", err, in.data)
+	}
+	if got["A/one"]["password"] != "s3cret-shared" || got["A/two"]["password"] != "s3cret-shared" {
+		t.Errorf("got %v", got)
+	}
+}
+
 func TestAReferenceThatCannotBeReadStopsEverything(t *testing.T) {
 	for name, c := range map[string]struct {
 		text, want string

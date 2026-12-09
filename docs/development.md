@@ -14,6 +14,24 @@ runs at two levels:
 | API server | `go test ./...` (every save, every PR) | ~20s | Two real etcd and kube-apiserver pairs (`internal/kubetest`); no nodes or Docker |
 | Full fidelity | `scripts/drill-kind.sh` (on demand; the `full-drill` PR label) | ~2 min | Two kind clusters with running controllers |
 
+### Fuzzing
+
+What a capture reads comes from clusters and clouds TruthForm does not
+control, and what a restore is given comes from files people write. The
+code that handles secret values is fuzzed for that: withholding and the
+restore that fills what was withheld (`internal/kube`), reading a secret
+sources file (`internal/sources`), and reading `--values` and taking
+values out of what is printed (`cmd/truthform`). Each target states a
+property that must hold for any input: a restore puts back exactly what
+was withheld, a Secret keeps no value, no error quotes a value, a value
+read is never printed.
+
+Their seeds run with `go test ./...`. `scripts/fuzz.sh` searches past them,
+each target for `FUZZTIME` (30s by default; CI gives each 20s on every pull
+request; give it minutes before a release). A failure leaves its input under
+the package's `testdata/fuzz/`: commit it with the fix, and the unit tests
+run it from then on.
+
 Get the API-server binaries once with
 `export TRUTHFORM_KUBE_ASSETS="$(scripts/envtest-assets.sh)"`. Without them the
 drill is skipped with a message locally, and fails in CI.

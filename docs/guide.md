@@ -123,7 +123,10 @@ What a snapshot does not hold, by design:
   contents;
 - **secret values**: passwords, keys, a webhook's secret, and a webhook
   URL that is itself a credential (Slack, Discord, Teams, a `?token=` or
-  `user:pass@` URL; such a hook is named by its host and a hash). They are
+  `user:pass@` URL; such a hook is named by its host and a hash). A
+  Secret's annotation that holds a copy of it, as a tool that applies
+  Secrets may keep one (kapp's `kapp.k14s.io/original`, Rancher's
+  applied), or that holds one of its values, is left out with them. They are
   named in the snapshot and given at restore with `--values`, as values
   or as references to a vault (see Secrets, under restore). A
   credential set as plain configuration in Kubernetes is withheld the
@@ -131,7 +134,13 @@ What a snapshot does not hold, by design:
 
   By its name, one rule everywhere: in any `env` list (pod templates,
   Argo and Tekton steps, a chart's values), as a ConfigMap's key (`data`
-  and `binaryData`), and in what a GitOps source installs with. That is
+  and `binaryData`), as a header a probe or a lifecycle hook sends
+  (`httpHeaders`, where `Authorization`, `Proxy-Authorization` and
+  `Cookie` are withheld whatever they hold), as what a storage driver is
+  given (a CSI volume's `volumeAttributes`, a flexVolume's `options`, a
+  StorageClass's or a VolumeAttributesClass's `parameters`, and a
+  volume's `mountOptions`, read as a command's words are), and in what a
+  GitOps source installs with. That is
   a Flux HelmRelease's `values` and a Kustomization's
   `postBuild.substitute`; an Argo CD application's or application set's
   `valuesObject`, parameters, generator elements and inputs; an Argo
@@ -215,7 +224,12 @@ What a snapshot does not hold, by design:
   in a snapshot. Each is named in the snapshot and listed in REPORT.md as
   a finding: move it into a Secret. A restore reads it from the source
   with `--secrets-from-context`, or from the secret sources file's
-  `settings` with `--secrets-from`.
+  `settings` with `--secrets-from`. From the source, a value is read from
+  the same place in the same object: a list's item by its name, a word
+  after a flag only after the same flag, and an item with no name (or
+  one of two with a name) by where it is in its list. Moved in the
+  source since the capture, such an item gives its value to the slot of
+  another item of that object.
 
   **Not caught.** No rule reads every credential under every name. These
   stay in a snapshot, and a planted set of them is counted by a test so
@@ -236,7 +250,7 @@ What a snapshot does not hold, by design:
     for its shape, not as a file, and `name=value` is a shape. In a
     chart's values, a file with no `name=value` or `name: value` in it
     (`requirepass ...`);
-  - an annotation;
+  - an annotation of anything but a Secret;
   - in a command line, a flag of one letter (`-p hunter2`, `-phunter2`:
     `-p` is a port as often as a password), a flag whose name says
     nothing (`--pin=1234`), and a value that begins with a dash given as
@@ -261,7 +275,10 @@ What a snapshot does not hold, by design:
   it gave them;
 - **what the platform made itself**: default VPCs and their subnets,
   built-in roles, AWS-managed policies. Use `--baseline` with a capture of
-  a fresh account to skip anything identical to it;
+  a fresh account to skip anything identical to it. An object something
+  was withheld from (a Secret's values, a credential set as
+  configuration) is never taken to be identical: what would tell it from
+  the baseline's is what was withheld;
 - **what is only taken to be AKS's**: on Kubernetes, a cluster-scoped object
   that Eno (the tool AKS manages some of its own objects with) applied or
   labelled, and that also has an `aks-managed-` name, a `kubernetes.azure.com`

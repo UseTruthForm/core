@@ -18,7 +18,7 @@ import (
 // lower the number. What survives is listed in docs/guide.md, under what
 // is not caught.
 const (
-	corpusPlanted   = 1563
+	corpusPlanted   = 1578
 	corpusSurvivors = 221
 )
 
@@ -356,6 +356,53 @@ func corpus() []plant {
 			one(what+" in "+where, func(m string) map[string]any { return place(form("plain-" + m)) })
 		}
 	}
+
+	// 8. Built-in fields that carry a credential: a header a probe or a
+	// hook sends, and what a storage driver is given.
+	container := func(c map[string]any) map[string]any {
+		c["name"], c["image"] = "c", "app"
+		return map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": md(), "spec": map[string]any{"template": map[string]any{"spec": map[string]any{"containers": []any{c}}}}}
+	}
+	for header, value := range map[string]func(m string) string{
+		"Authorization": func(m string) string { return "Bearer eyJ" + m + "abcdefghijklmnop" },
+		"X-Api-Key":     func(m string) string { return "plain-" + m },
+		"Cookie":        func(m string) string { return "session=" + m },
+	} {
+		for where, hook := range map[string]func(get map[string]any) map[string]any{
+			"a liveness probe": func(get map[string]any) map[string]any {
+				return map[string]any{"livenessProbe": map[string]any{"httpGet": get}}
+			},
+			"a readiness probe": func(get map[string]any) map[string]any {
+				return map[string]any{"readinessProbe": map[string]any{"httpGet": get}}
+			},
+			"a postStart hook": func(get map[string]any) map[string]any {
+				return map[string]any{"lifecycle": map[string]any{"postStart": map[string]any{"httpGet": get}}}
+			},
+		} {
+			one("a header "+header+" in "+where, func(m string) map[string]any {
+				return container(hook(map[string]any{"path": "/healthz", "port": 8080, "httpHeaders": []any{map[string]any{"name": header, "value": value(m)}}}))
+			})
+		}
+	}
+	one("a CSI volume's attribute", func(m string) map[string]any {
+		return map[string]any{"apiVersion": "v1", "kind": "PersistentVolume", "metadata": map[string]any{"name": "pv"}, "spec": map[string]any{"csi": map[string]any{"driver": "x.csi", "volumeHandle": "h", "volumeAttributes": map[string]any{"accessKey": "plain-" + m}}}}
+	})
+	one("a pod's inline CSI volume's attribute", func(m string) map[string]any {
+		return map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": md(), "spec": map[string]any{"containers": []any{map[string]any{"name": "c", "image": "x"}},
+			"volumes": []any{map[string]any{"name": "v", "csi": map[string]any{"driver": "x.csi", "volumeAttributes": map[string]any{"storageAccountKey": "plain-" + m}}}}}}
+	})
+	one("a flexVolume's option", func(m string) map[string]any {
+		return map[string]any{"apiVersion": "v1", "kind": "PersistentVolume", "metadata": map[string]any{"name": "pv"}, "spec": map[string]any{"flexVolume": map[string]any{"driver": "x/y", "options": map[string]any{"password": "plain-" + m}}}}
+	})
+	one("a volume's mount option", func(m string) map[string]any {
+		return map[string]any{"apiVersion": "v1", "kind": "PersistentVolume", "metadata": map[string]any{"name": "pv"}, "spec": map[string]any{"mountOptions": []any{"username=svc", "password=plain-" + m}, "nfs": map[string]any{"server": "s", "path": "/p"}}}
+	})
+	one("a StorageClass's parameter", func(m string) map[string]any {
+		return map[string]any{"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": map[string]any{"name": "sc"}, "provisioner": "p", "parameters": map[string]any{"skuName": "Standard_LRS", "storageAccountKey": "plain-" + m}}
+	})
+	one("a StorageClass's mount option", func(m string) map[string]any {
+		return map[string]any{"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": map[string]any{"name": "sc"}, "provisioner": "p", "mountOptions": []any{"password=plain-" + m}}
+	})
 	return out
 }
 

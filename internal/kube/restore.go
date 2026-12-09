@@ -2,6 +2,7 @@ package kube
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -17,6 +18,7 @@ import (
 	"k8s.io/client-go/discovery/cached/memory"
 	"k8s.io/client-go/restmapper"
 
+	"github.com/usetruthform/core/internal/redact"
 	"github.com/usetruthform/core/internal/snapshot"
 )
 
@@ -85,12 +87,14 @@ func phase(objs []snapshot.Object) [][]snapshot.Object {
 	return out
 }
 
-func applyOne(ctx context.Context, c *Clients, mapper meta.RESTMapper, o snapshot.Object, opt RestoreOptions) snapshot.Result {
-	res := snapshot.Result{Key: o.Key()}
+func applyOne(ctx context.Context, c *Clients, mapper meta.RESTMapper, o snapshot.Object, opt RestoreOptions) (res snapshot.Result) {
+	res = snapshot.Result{Key: o.Key()}
 	body := deepCopy(o.Body)
-	// supplied are the values put into the object here, which no message
-	// about it may repeat.
-	var supplied []string
+	// supplied are the values put into the object here, from wherever they
+	// came: no message about it may repeat one, in any form. The API server
+	// may quote a value it refuses, and an admission webhook the object.
+	supplied := redact.New("(a supplied value)")
+	defer func() { res.Detail = supplied.String(res.Detail) }()
 
 	if o.Kind() == "Secret" && o.APIVersion() == "v1" {
 		if keys := withheldKeys(body); len(keys) > 0 {
@@ -110,7 +114,7 @@ func applyOne(ctx context.Context, c *Clients, mapper meta.RESTMapper, o snapsho
 				data := map[string]any{}
 				for _, k := range keys {
 					v, ok := given[k]
-					supplied = append(supplied, string(v))
+					supplied.Add(v)
 					if !ok {
 						res.Detail = "the secret sources give no value for key " + k + "; nothing was applied"
 						return res
@@ -122,7 +126,7 @@ func applyOne(ctx context.Context, c *Clients, mapper meta.RESTMapper, o snapsho
 				res.Detail = "secret values were withheld from the snapshot (keys: " + strings.Join(keys, ", ") + "); supply them with --secrets-from or --secrets-from-context, nothing was applied"
 				return res
 			default:
-				if err := fillSecret(ctx, opt.SecretSource, body, keys); err != nil {
+				if err := fillSecret(ctx, opt.SecretSource, body, keys, supplied); err != nil {
 					res.Detail = "could not read withheld values from the source cluster: " + err.Error()
 					return res
 				}
@@ -142,7 +146,7 @@ func applyOne(ctx context.Context, c *Clients, mapper meta.RESTMapper, o snapsho
 		}
 		if known {
 			for _, v := range given {
-				supplied = append(supplied, v)
+				supplied.AddString(v)
 			}
 			if err := setSlots(body, envNames, given); err != nil {
 				res.Detail = "the secret sources do not fill what was withheld: " + err.Error() + "; nothing was applied"
@@ -167,7 +171,7 @@ func applyOne(ctx context.Context, c *Clients, mapper meta.RESTMapper, o snapsho
 		return res
 	}
 	if len(envNames) > 0 {
-		if err := fillEnv(ctx, opt.SecretSource, mapping, body, envNames); err != nil {
+		if err := fillEnv(ctx, opt.SecretSource, mapping, body, envNames, supplied); err != nil {
 			res.Detail = "could not read withheld env values from the source cluster: " + err.Error()
 			return res
 		}
@@ -189,23 +193,11 @@ func applyOne(ctx context.Context, c *Clients, mapper meta.RESTMapper, o snapsho
 		_, err = ri.Patch(ctx, o.Name(), types.ApplyPatchType, data, po)
 	}
 	if err != nil {
-		// The API server may quote a value it refuses: not one that was
-		// withheld and supplied.
-		res.Detail = redacted(err.Error(), supplied)
+		res.Detail = err.Error() // without what was supplied: see above
 		return res
 	}
 	res.OK = true
 	return res
-}
-
-// redacted is text with each of the values taken out of it.
-func redacted(text string, values []string) string {
-	for _, v := range values {
-		if len(v) >= 4 {
-			text = strings.ReplaceAll(text, v, "(a supplied value)")
-		}
-	}
-	return text
 }
 
 func withheldKeys(body map[string]any) []string {
@@ -247,7 +239,7 @@ func withheldEnv(body map[string]any) []string {
 // fillEnv copies each withheld value from the same slot of the same object
 // in the source cluster. The values go from one API to the other and are
 // never written. A slot the source does not have fails the restore.
-func fillEnv(ctx context.Context, src *Clients, mapping *meta.RESTMapping, body map[string]any, paths []string) error {
+func fillEnv(ctx context.Context, src *Clients, mapping *meta.RESTMapping, body map[string]any, paths []string, supplied *redact.Redactor) error {
 	md, _ := body["metadata"].(map[string]any)
 	ri := src.Dynamic.Resource(mapping.Resource)
 	var live *unstructured.Unstructured
@@ -260,16 +252,27 @@ func fillEnv(ctx context.Context, src *Clients, mapping *meta.RESTMapping, body 
 	if err != nil {
 		return err
 	}
-	return fillFrom(live.Object, body, paths)
+	values, err := fillFromRead(live.Object, body, paths)
+	for _, v := range values {
+		supplied.AddString(v)
+	}
+	return err
 }
 
 // fillFrom fills body's withheld slots with what the same slots of live
 // hold.
 func fillFrom(live, body map[string]any, paths []string) error {
+	_, err := fillFromRead(live, body, paths)
+	return err
+}
+
+// fillFromRead is fillFrom, and returns what it read: the caller keeps it
+// out of every message.
+func fillFromRead(live, body map[string]any, paths []string) (map[string]string, error) {
 	// Read by each slot's own path, whatever the snapshot calls it.
 	targets, err := findSlots(body, paths)
 	if err != nil {
-		return fmt.Errorf("the source: %w", err)
+		return nil, fmt.Errorf("the source: %w", err)
 	}
 	own := map[string]slot{}
 	for _, sl := range slots(live) {
@@ -305,9 +308,9 @@ func fillFrom(live, body map[string]any, paths []string) error {
 		values[p] = v
 	}
 	if err := setSlots(body, paths, values); err != nil {
-		return fmt.Errorf("the source: %w", err)
+		return values, fmt.Errorf("the source: %w", err)
 	}
-	return nil
+	return values, nil
 }
 
 // findSlots finds the slot of body each path names. A path is a slot's
@@ -449,7 +452,7 @@ func WithheldSettings(s snapshot.Snapshot) []Withheld {
 	return out
 }
 
-func fillSecret(ctx context.Context, src *Clients, body map[string]any, keys []string) error {
+func fillSecret(ctx context.Context, src *Clients, body map[string]any, keys []string, supplied *redact.Redactor) error {
 	md, _ := body["metadata"].(map[string]any)
 	ns, name := strOf(md["namespace"]), strOf(md["name"])
 	live, err := src.Dynamic.Resource(schema.GroupVersionResource{Version: "v1", Resource: "secrets"}).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
@@ -464,6 +467,11 @@ func fillSecret(ctx context.Context, src *Clients, body map[string]any, keys []s
 			return fmt.Errorf("key %q is no longer in the source secret", k)
 		}
 		out[k] = v
+		// What the API gives is base64; a message may quote it either way.
+		if b, err := base64.StdEncoding.DecodeString(strOf(v)); err == nil {
+			supplied.Add(b)
+		}
+		supplied.AddString(strOf(v))
 	}
 	body["data"] = out
 	return nil

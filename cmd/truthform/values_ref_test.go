@@ -225,3 +225,19 @@ func TestAzureRestoreTakesAValueFromAReference(t *testing.T) {
 		t.Errorf("Azure's answer quoted the value, and restore printed it:\n%s%s", out, errOut)
 	}
 }
+
+// A value written in the file under a credential's name is kept out of
+// what is printed like one read from a reference; any other is not.
+func TestALiteralCredentialIsGivenToTheScrub(t *testing.T) {
+	text := "A/sql:\n  administratorLoginPassword: written-in-plain\n  sku: Standard_D4s_v5\n"
+	in, err := readValuesFile(context.Background(), valuesFileOf(t, text), false, fakeAz(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(in.read) != 1 || string(in.read[0]) != "written-in-plain" {
+		t.Errorf("given to the scrub: %q", in.read)
+	}
+	if string(in.data) != text {
+		t.Errorf("the file was changed:\n%s", in.data)
+	}
+}

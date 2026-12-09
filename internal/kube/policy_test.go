@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
+	"github.com/usetruthform/core/internal/redact"
 	"github.com/usetruthform/core/internal/snapshot"
 )
 
@@ -520,7 +521,7 @@ func TestSlotsAreUniqueAndRestoredInPlace(t *testing.T) {
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "WorkflowTemplateList"}, &unstructured.Unstructured{Object: live})
 	for i := 0; i < 20; i++ { // map order varies between runs; the result must not
 		body := deepCopy(snap)
-		if err := fillEnv(context.Background(), &Clients{Dynamic: dyn}, &meta.RESTMapping{Resource: gvr, Scope: meta.RESTScopeNamespace}, body, paths); err != nil {
+		if err := fillEnv(context.Background(), &Clients{Dynamic: dyn}, &meta.RESTMapping{Resource: gvr, Scope: meta.RESTScopeNamespace}, body, paths, redact.New("x")); err != nil {
 			t.Fatal(err)
 		}
 		got := map[string]string{}

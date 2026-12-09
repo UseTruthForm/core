@@ -2,15 +2,14 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"sync"
 
+	"github.com/usetruthform/core/internal/kube"
+	"github.com/usetruthform/core/internal/redact"
 	"github.com/usetruthform/core/internal/sources"
 	yaml3 "go.yaml.in/yaml/v3"
 )
@@ -33,9 +32,9 @@ import (
 // valuesInput is a --values file as the platforms read it: its references
 // read, and the values they gave.
 type valuesInput struct {
-	name string // the file, for a message
-	data []byte // YAML, with each reference replaced by its value
-	read [][]byte
+	name string   // the file, for a message
+	data []byte   // YAML, with each reference replaced by its value
+	read [][]byte // what no output may hold: each value a reference gave, and each written under a credential's name
 }
 
 // readValuesFile reads file and every reference in it. A map with "from"
@@ -61,6 +60,16 @@ func readValuesFile(ctx context.Context, file string, allowExec bool, r *sources
 	n := 0
 	var walk func(*yaml3.Node) error
 	walk = func(node *yaml3.Node) error {
+		// A value written into the file under a credential's name is kept
+		// out of what is printed too: a platform's error may quote it.
+		if node.Kind == yaml3.MappingNode {
+			for i := 0; i+1 < len(node.Content); i += 2 {
+				k, v := node.Content[i], node.Content[i+1]
+				if v.Kind == yaml3.ScalarNode && kube.SaysCredential(k.Value) {
+					in.read = append(in.read, []byte(v.Value))
+				}
+			}
+		}
 		if ref, ok := reference(node); ok {
 			v, err := r.Resolve(ctx, ref)
 			if err != nil {
@@ -116,37 +125,15 @@ var scrubFinish func()
 // document. A platform's error can quote what it was sent (AWS's does,
 // for a value that fails a constraint), and an error is printed after the
 // command returns. Each value is taken out as it is, line by line (output
-// is read a line at a time), and as JSON writes it. Values shorter than
-// four characters are left: taking them out would garble the rest.
+// is read a line at a time), and in each form a message may quote it in
+// (redact.Forms). Values shorter than four characters are left: taking
+// them out would garble the rest.
 func scrub(values [][]byte) {
-	var take [][]byte
-	seen := map[string]bool{}
-	add := func(v []byte) {
-		if len(v) >= 4 && !seen[string(v)] {
-			seen[string(v)] = true
-			take = append(take, v)
-		}
-	}
-	for _, v := range values {
-		add(v)
-		for _, line := range bytes.Split(v, []byte("\n")) {
-			add(bytes.TrimSuffix(line, []byte("\r")))
-		}
-		if j, err := json.Marshal(string(v)); err == nil {
-			add(j[1 : len(j)-1])
-		}
-	}
-	if len(take) == 0 {
+	red := redact.New(scrubbed, values...)
+	if red.Empty() {
 		return
 	}
-	// The longest first: a value that holds another is taken out whole.
-	sort.Slice(take, func(i, j int) bool { return len(take[i]) > len(take[j]) })
-	out := func(b []byte) []byte {
-		for _, v := range take {
-			b = bytes.ReplaceAll(b, v, []byte(scrubbed))
-		}
-		return b
-	}
+	out := red.Bytes
 
 	var wg sync.WaitGroup
 	var closers []func()
